@@ -151,6 +151,14 @@ body{background:radial-gradient(ellipse at 65% 10%,#101729 0,transparent 63%),#0
 #notice{color:#c8d0e1}
 #notice.error{color:#ffbcb1}
 #download{display:inline-block;margin-top:4px;color:var(--gold)}
+#quality{font:inherit;color:#efdbb6;background:#0c1324;border:1px solid #f3d3944d;border-radius:6px;padding:5px 4px;cursor:pointer}
+#studio #compat{margin:6px auto -7px;min-height:36px;color:#cdd5e6;font-size:13px}
+#studio #compat:hover{color:var(--gold)}
+#videoFiles{display:flex;gap:10px;margin-top:10px;align-items:center}
+#shareVideo,#videoFiles #download{flex:1;text-align:center;color:var(--gold);border:1px solid #f3d39465;border-radius:7px;font-size:14px;line-height:42px;height:44px;text-decoration:none;margin:0}
+#studio #shareVideo{background:#f7d69e;color:#251b11;font-weight:600}
+#studio #shareVideo:hover,#videoFiles #download:hover{filter:brightness(1.1)}
+#studio #shareVideo:focus-visible,#quality:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 @media(max-width:1170px),(max-height:720px){
   #player .mast span{display:none}
   #customize{padding:20px}.fields{margin:20px 0 16px;gap:14px}.fields input{height:41px}
@@ -248,18 +256,28 @@ body{background:radial-gradient(ellipse at 65% 10%,#101729 0,transparent 63%),#0
     </fieldset>
     <div class="exportArea">
       <div class="row specs">
-        <span id="resolution">1080p · 30 fps</span>
+        <span id="resolution">
+          <select id="quality" aria-label="导出分辨率">
+            <option value="720">720p</option>
+            <option value="1080">1080p</option>
+          </select>
+          <span id="rate">· 30 fps</span>
+        </span>
         <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V5l11-2v12M9 9l11-2"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="17" cy="15.5" rx="3" ry="2.5"/></svg>48 秒 · 含配乐</span>
       </div>
       <button type="button" id="export" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M3 15v5h18v-5"/></svg>导出视频 MP4
       </button>
+      <button type="button" id="compat" hidden>兼容导出 · 实时录制 48 秒</button>
       <div id="rendering" hidden>
         <div class="row"><span id="progressText"></span><button id="cancel" type="button">取消导出</button></div>
         <progress id="progress" value="0" max="1440" aria-label="视频导出进度"></progress>
       </div>
       <p id="notice" role="status" hidden></p>
-      <a id="download" hidden>再次下载 MP4</a>
+      <div id="videoFiles" hidden>
+        <button id="shareVideo" type="button" hidden>保存或分享</button>
+        <a id="download" hidden>下载 MP4</a>
+      </div>
     </div>
   </form>
 </aside>
@@ -55305,6 +55323,7 @@ function grade(){
    last=a
  }
  vars.src.value=combo.texture;pass(copy,packedTarget);
+ if(display48) display48.drawImage(ren.domElement,0,0);
  return ren.domElement
 }
 function stream(cap,isLine){
@@ -57192,6 +57211,9 @@ function nightEffects(c,pts){
 </script>
 <script>
 const ui=id=>document.getElementById(id);
+let display48;
+const mobile48=/iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints>1 && /Mac/i.test(navigator.platform));
 const sound=ui('song'),bar=ui('seek'),toggle=ui('toggle'),big=ui('big'),view=ui('view');
 const list=Array.from(document.querySelectorAll('[data-s]'));
 let repeatHook=false,poster=true,procID=0,dragState=false,ready48=false,lastFrame=-1;
@@ -57269,7 +57291,8 @@ document.addEventListener('keydown',e=>{
 });
 try{
  const options48=new URLSearchParams(location.search);
- const width=options48.get('size')==='4k'?3840:1920;
+ const size=options48.get('size');
+ const width=size==='4k'?3840:size==='1080p'?1920:(mobile48||size==='720p')?1280:1920;
  const textArg=(key,value,n)=>Array.from((options48.get(key)||'').trim()).slice(0,n).join('')||value;
  order.name=textArg('to',order.name,6);order.from=options48.has('from')?textArg('from','',10):order.from;
  build(width,width*9/16);prepareFold();setupLinks();prepareYear();
@@ -59209,13 +59232,309 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 
 </script>
 <script>
+// Both export paths use only the film canvas and embedded soundtrack.
+const movie48 = (() => {
+  'use strict';
+  const seconds = 48, fps = 30, frames = seconds * fps;
+  const timestamp = i => Math.round(i * 1e6 / fps);
+  const yieldToUI = () => new Promise(resolve => setTimeout(resolve, 0));
+  const cancelError = () => new DOMException('Cancelled', 'AbortError');
+  const check = signal => {
+    if (signal.aborted) throw cancelError();
+    if (ren.getContext().isContextLost()) throw Error('GraphicsLost');
+  };
+
+  // Keep film geometry in design units. Reallocate only the resolution-dependent targets.
+  function resize(height) {
+    if (H === height) return;
+    H = height;
+    W = H * 16 / 9;
+    ren.setSize(W, H, false);
+    vars.res.value.set(W * SS, H * SS);
+    combo.setSize(W * SS, H * SS);
+    bloom.forEach((pair, i) => {
+      const scale = SS / 2 ** (i + 1);
+      for (const buffer of pair) buffer.setSize(Math.round(W * scale), Math.round(H * scale));
+    });
+    typeset.tex.dispose();
+    typeset.tex.image.width = 0;
+    typeset = makeTitles(W, H);
+    vars.tit.value = typeset.tex;
+    // A resized WebGL layer can stop compositing in WebKit while its buffer
+    // still renders. Use the same visible 2D surface for preview and capture.
+    if (mobile48 || /Apple/i.test(navigator.vendor)) {
+      const surface = display48?.canvas || document.createElement('canvas');
+      surface.width = W;
+      surface.height = H;
+      if (!display48) {
+        display48 = surface.getContext('2d', {alpha: false});
+        if (display48) ren.domElement.replaceWith(surface);
+      }
+    }
+    drawAt(lastFrame);
+  }
+
+  // The muxer patches the MP4 header after encoding. Write by offset without
+  // growing and duplicating a contiguous ArrayBuffer for the entire movie.
+  function fileParts() {
+    const block = 1024 * 1024, parts = [];
+    let length = 0;
+    return {
+      target: new Mp4Muxer.StreamTarget({
+        onData(data, position) {
+          length = Math.max(length, position + data.length);
+          for (let i = 0; i < data.length;) {
+            const index = Math.floor(position / block), offset = position % block;
+            const count = Math.min(data.length - i, block - offset);
+            if (!parts[index]) parts[index] = new Uint8Array(block);
+            parts[index].set(data.subarray(i, i + count), offset);
+            position += count;
+            i += count;
+          }
+        }
+      }),
+      blob() {
+        const last = parts.length - 1;
+        parts[last] = parts[last].subarray(0, length - block * last);
+        return new Blob(parts, {type: 'video/mp4'});
+      }
+    };
+  }
+  function makeMovie() {
+    const {sizes, payload} = JSON.parse(ui('aac48').textContent);
+    const bytes = decodeBytes(payload);
+    const output = fileParts();
+    const mux = new Mp4Muxer.Muxer({
+      target: output.target,
+      video: {codec: 'avc', width: W, height: H, frameRate: fps},
+      audio: {codec: 'aac', sampleRate: 48000, numberOfChannels: 2},
+      fastStart: {expectedVideoChunks: frames, expectedAudioChunks: sizes.length}
+    });
+    const audioTime = i => Math.round(i * 1024 * 1e6 / 48000);
+    let audioIndex = 0, pos = 0, encoded = 0;
+    return {
+      add(chunk, meta) {
+        // Some encoders round the clock or omit duration. Validate order at
+        // frame precision, then restore the exact timebase of the source frames.
+        if (Math.round(chunk.timestamp * fps / 1e6) !== encoded) throw Error('FrameOrder');
+        if (encoded === 0 && !meta?.decoderConfig?.description?.byteLength) throw Error('MissingAVC');
+        const start = timestamp(encoded), end = timestamp(encoded + 1);
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        mux.addVideoChunkRaw(data, chunk.type, start, end - start, meta);
+        encoded++;
+        while (audioIndex < sizes.length && audioTime(audioIndex) < end) {
+          const next = pos + sizes[audioIndex], at = audioTime(audioIndex);
+          mux.addAudioChunkRaw(bytes.subarray(pos, next), 'key', at, audioTime(audioIndex + 1) - at);
+          pos = next;
+          audioIndex++;
+        }
+      },
+      finish() {
+        if (encoded !== frames || audioIndex !== 2250 || pos !== bytes.length) throw Error('IncompleteTracks');
+        mux.finalize();
+        return output.blob();
+      }
+    };
+  }
+  function decodeBytes(payload) {
+    const text = atob(payload), bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    return bytes;
+  }
+  const canEncode = () => !!(window.VideoEncoder?.isConfigSupported && window.VideoFrame);
+  async function encoderConfig(software) {
+    const profiles = H <= 720 ? ['42E01F', '4D001F', '64001F'] :
+      H > 1080 ? ['640033', '4D0033'] : ['640029', '4D0028', '42E028'];
+    for (const profile of profiles) {
+      const config = {
+        codec: 'avc1.' + profile, width: W, height: H, framerate: fps,
+        bitrate: H <= 720 ? 5800000 : H > 1080 ? 48000000 : mobile48 ? 10500000 : 18000000,
+        latencyMode: 'realtime', avc: {format: 'avc'}
+      };
+      if (software) config.hardwareAcceleration = 'prefer-software';
+      try {
+        if ((await VideoEncoder.isConfigSupported(config)).supported) return config;
+      } catch (_) { /* Try the next profile. */ }
+    }
+    throw Error('NoAVC');
+  }
+  function canvasCopy() {
+    if (display48) return {update: () => display48.canvas, close() {}};
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d', {alpha: false});
+    if (!ctx) throw Error('CanvasMemory');
+    return {
+      update() { ctx.drawImage(ren.domElement, 0, 0, W, H); return canvas; },
+      close() { canvas.width = canvas.height = 0; }
+    };
+  }
+  async function encode(signal, report, software = false) {
+    const config = await encoderConfig(software);
+    check(signal);
+    const movie = makeMovie();
+    let fault, copy, lastOutput = performance.now();
+    const encoder = new VideoEncoder({
+      output(chunk, meta) {
+        if (fault || signal.aborted) return;
+        lastOutput = performance.now();
+        try { movie.add(chunk, meta); } catch (error) { fault = error; }
+      },
+      error(error) { fault = error; }
+    });
+    const close = () => { if (encoder.state !== 'closed') encoder.close(); };
+    signal.addEventListener('abort', close, {once: true});
+    let timeout;
+    try {
+      encoder.configure(config);
+      // Safari can reject a WebGL-backed VideoFrame even when H.264 is supported.
+      if (mobile48) copy = canvasCopy();
+      for (let i = 0; i < frames; i++) {
+        while (encoder.encodeQueueSize > (mobile48 ? 2 : 5) && !signal.aborted && !fault) {
+          if (performance.now() - lastOutput > 20000) throw Error('EncoderTimeout');
+          await yieldToUI();
+        }
+        check(signal);
+        if (fault) throw fault;
+        if (i % 4 === 0) drawAt(i / fps);
+        else calendarFrame(i / fps);
+        const init = {timestamp: timestamp(i), duration: timestamp(i + 1) - timestamp(i)};
+        let frame;
+        try { frame = new VideoFrame(copy ? copy.update() : ren.domElement, init); }
+        catch (error) {
+          if (copy) throw error;
+          copy = canvasCopy();
+          frame = new VideoFrame(copy.update(), init);
+        }
+        try { encoder.encode(frame, {keyFrame: i % (fps * 2) === 0}); }
+        finally { frame.close(); }
+        if (i % (mobile48 ? 2 : 4) === 0) {
+          report(i + 1);
+          await yieldToUI();
+        }
+      }
+      report(frames);
+      await Promise.race([encoder.flush(), new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error('EncoderTimeout')), 20000);
+      })]);
+      check(signal);
+      if (fault) throw fault;
+      return movie.finish();
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', close);
+      close();
+      copy?.close();
+    }
+  }
+
+  const AudioEngine = window.AudioContext || window.webkitAudioContext;
+  const canRecord = () => !!(AudioEngine && window.MediaRecorder &&
+    HTMLCanvasElement.prototype.captureStream && AudioEngine.prototype.createMediaStreamDestination &&
+    (!MediaRecorder.isTypeSupported || MediaRecorder.isTypeSupported('video/mp4')));
+
+  // Independent real-time fallback. Start the audio clock inside the tap event.
+  // No camera, microphone, speaker output or screen-capture permission is needed.
+  async function record(signal, report) {
+    const context = new AudioEngine();
+    let copy, stream, dest, source, recorder, raf, timer;
+    let cleanup = () => {};
+    const chunks = [];
+    try {
+      const unlocked = context.resume();
+      await Promise.race([unlocked, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error('AudioBlocked')), 4000);
+      })]);
+      clearTimeout(timer);
+      check(signal);
+      const audio = await context.decodeAudioData(decodeBytes(sound.getAttribute('src').split(',')[1]).buffer);
+      check(signal);
+      if (context.state !== 'running') throw Error('AudioBlocked');
+      dest = context.createMediaStreamDestination();
+      source = context.createBufferSource();
+      source.buffer = audio;
+      source.connect(dest);
+      copy = canvasCopy();
+      drawAt(0);
+      stream = copy.update().captureStream(fps);
+      stream.addTrack(dest.stream.getAudioTracks()[0]);
+      const avc = H <= 720 ? 'avc1.42E01F' : 'avc1.4D0028';
+      const explicit = 'video/mp4;codecs="' + avc + ',mp4a.40.2"';
+      const mimeType = MediaRecorder.isTypeSupported?.(explicit) ? explicit : 'video/mp4';
+      try {
+        recorder = new MediaRecorder(stream, {mimeType, videoBitsPerSecond: H <= 720 ? 5800000 : 10500000, audioBitsPerSecond: 192000});
+      } catch (_) {
+        recorder = new MediaRecorder(stream, {mimeType: 'video/mp4'});
+      }
+      await new Promise((resolve, reject) => {
+        let ending = false, start;
+        function aborted() { reject(cancelError()); }
+        function visibility() { if (document.hidden && !ending) reject(Error('Interrupted')); }
+        function tick() {
+          if (ending) return;
+          try {
+            check(signal);
+            if (document.hidden || context.state !== 'running') throw Error('Interrupted');
+            const t = Math.min(seconds, context.currentTime - start);
+            if (t - lastFrame >= 1 / fps - .002) {
+              drawAt(t);
+              copy.update();
+              report(Math.floor(t * fps));
+            }
+            raf = requestAnimationFrame(tick);
+          } catch (error) { reject(error); }
+        }
+        signal.addEventListener('abort', aborted, {once: true});
+        document.addEventListener('visibilitychange', visibility);
+        cleanup = () => {
+          signal.removeEventListener('abort', aborted);
+          document.removeEventListener('visibilitychange', visibility);
+        };
+        recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+        recorder.onstop = () => ending ? resolve() : reject(Error('Interrupted'));
+        recorder.onerror = e => reject(e.error || Error('RecorderFailed'));
+        source.onended = () => {
+          if (recorder.state !== 'recording') return;
+          ending = true;
+          report(frames);
+          recorder.stop();
+        };
+        timer = setTimeout(() => reject(Error('Interrupted')), 60000);
+        recorder.start(1000);
+        start = context.currentTime;
+        source.start(start, 0, seconds);
+        tick();
+      });
+      check(signal);
+      const blob = new Blob(chunks, {type: 'video/mp4'});
+      if (!blob.size) throw Error('RecorderFailed');
+      return blob;
+    } finally {
+      clearTimeout(timer);
+      cancelAnimationFrame(raf);
+      cleanup();
+      if (source) source.onended = null;
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+      stream?.getTracks().forEach(track => track.stop());
+      dest?.stream.getTracks().forEach(track => track.stop());
+      copy?.close();
+      await context.close().catch(() => {});
+    }
+  }
+  return {resize, canEncode, canRecord, encode, record, frames};
+})();
+
+</script>
+<script>
 (() => {
   'use strict';
   const form = ui('customize'), to = ui('to'), from = ui('from'), player = ui('player');
   const notice = ui('notice'), download = ui('download'), save = ui('export');
   const progress = ui('progress'), status = ui('progressText');
-  const fps = 30, frames = 48 * fps, still = 46.7;
-  let timer, busy = false, cancelled = false, composing = false;
+  const still = 46.7;
+  let timer, busy = false, composing = false;
 
   function say(text = '', error = false) {
     notice.textContent = text;
@@ -59225,7 +59544,8 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
   function releaseDownload() {
     if (download.hasAttribute('href')) URL.revokeObjectURL(download.href);
     download.removeAttribute('href');
-    download.hidden = true;
+    download.hidden = share.hidden = ui('videoFiles').hidden = true;
+    video = null;
   }
   function count() {
     for (const [field, limit] of [[to, 6], [from, 10]]) {
@@ -59314,7 +59634,8 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
   }
   form.addEventListener('compositionstart', () => { composing = true; clearTimeout(timer); });
   form.addEventListener('compositionend', () => { composing = false; edited(); });
-  form.addEventListener('input', edited);
+  to.addEventListener('input', edited);
+  from.addEventListener('input', edited);
   form.onsubmit = e => { e.preventDefault(); preview(); };
   ui('tail').onclick = () => preview(true);
   ui('defaults').onclick = () => {
@@ -59330,97 +59651,15 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
     } else clearTimeout(timer);
   }, true);
 
-  // Each AAC packet contains exactly 1024 stereo samples at 48 kHz.
-  // Interleave audio with the encoded frames, independent of the preview's mute state.
-  function makeMovie(width, height) {
-    const {sizes, payload} = JSON.parse(ui('aac48').textContent);
-    const bytes = Uint8Array.from(atob(payload), c => c.charCodeAt(0));
-    const mux = new Mp4Muxer.Muxer({
-      target: new Mp4Muxer.ArrayBufferTarget(),
-      video: {codec: 'avc', width, height, frameRate: fps},
-      audio: {codec: 'aac', sampleRate: 48000, numberOfChannels: 2},
-      fastStart: 'in-memory'
-    });
-    const audioTime = i => Math.round(i * 1024 * 1e6 / 48000);
-    let audioIndex = 0, pos = 0, encoded = 0;
-    return {
-      add(chunk, meta) {
-        if (chunk.timestamp !== videoTime(encoded)) throw Error('Unexpected video timestamp');
-        mux.addVideoChunk(chunk, meta);
-        encoded++;
-        while (audioIndex < sizes.length && audioTime(audioIndex) < videoTime(encoded)) {
-          const end = pos + sizes[audioIndex], at = audioTime(audioIndex);
-          mux.addAudioChunkRaw(bytes.subarray(pos, end), 'key', at, audioTime(audioIndex + 1) - at);
-          pos = end;
-          audioIndex++;
-        }
-      },
-      finish() {
-        if (encoded !== frames || audioIndex !== 2250 || pos !== bytes.length) throw Error('Incomplete tracks');
-        mux.finalize();
-        return new Blob([mux.target.buffer], {type: 'video/mp4'});
-      }
-    };
-  }
-  const videoTime = i => Math.round(i * 1e6 / fps);
-  const yieldToUI = () => new Promise(resolve => setTimeout(resolve, 0));
-  async function encoderConfig(width, height, software) {
-    const uhd = width > 1920;
-    for (const profile of ['64', '4d', '42']) {
-      const config = {
-        codec: 'avc1.' + profile + '00' + (uhd ? '33' : '29'),
-        width, height, framerate: fps, bitrate: uhd ? 48000000 : 18000000,
-        hardwareAcceleration: software ? 'prefer-software' : 'no-preference',
-        latencyMode: 'realtime', avc: {format: 'avc'}
-      };
-      if ((await VideoEncoder.isConfigSupported(config)).supported) return config;
-    }
-    throw Error('No H.264 support');
-  }
-  async function renderMovie(software = false) {
-    const canvas = ren.domElement, gl = ren.getContext();
-    const config = await encoderConfig(canvas.width, canvas.height, software);
-    const movie = makeMovie(canvas.width, canvas.height);
-    let fault;
-    const encoder = new VideoEncoder({
-      output(chunk, meta) {
-        if (fault || cancelled) return;
-        try { movie.add(chunk, meta); } catch (error) { fault = error; }
-      },
-      error(error) { fault = error; }
-    });
-    try {
-      encoder.configure(config);
-      for (let i = 0; i < frames; i++) {
-        while (encoder.encodeQueueSize > 5 && !cancelled && !fault) await yieldToUI();
-        if (cancelled) return;
-        if (fault) throw fault;
-        if (gl.isContextLost()) throw Error('WebGL context lost');
-        if (i % 4 === 0) drawAt(i / fps);
-        else calendarFrame(i / fps);
-        const timestamp = videoTime(i);
-        const frame = new VideoFrame(canvas, {timestamp, duration: videoTime(i + 1) - timestamp});
-        try { encoder.encode(frame, {keyFrame: i % (fps * 2) === 0}); }
-        finally { frame.close(); }
-        if (i % 4 === 0) {
-          progress.value = i + 1;
-          status.textContent = '正在导出 ' + Math.floor((i + 1) * 100 / frames) + '%';
-          await yieldToUI();
-        }
-      }
-      status.textContent = '正在合成配乐…';
-      await encoder.flush();
-      if (fault) throw fault;
-      if (!cancelled) return movie.finish();
-    } finally {
-      if (encoder.state !== 'closed') encoder.close();
-    }
-  }
+  const quality = ui('quality'), compat = ui('compat'), share = ui('shareVideo');
+  const fast = movie48.canEncode(), realtime = movie48.canRecord();
+  let job, video, suggestCompat = false;
   function lock(active) {
     busy = active;
     player.inert = active;
-    ui('editor').disabled = active;
+    ui('editor').disabled = quality.disabled = active;
     save.hidden = active;
+    compat.hidden = active || !realtime || !fast || !(mobile48 || suggestCompat);
     ui('rendering').hidden = !active;
     if (active) {
       ui('cancel').disabled = false;
@@ -59429,58 +59668,130 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       status.textContent = '正在准备视频…';
     }
   }
+  quality.onchange = () => {
+    if (busy) return;
+    clearTimeout(timer);
+    pauseReview();
+    say();
+    releaseDownload();
+    movie48.resize(Number(quality.value));
+    preview();
+  };
   ui('cancel').onclick = () => {
-    cancelled = true;
     ui('cancel').disabled = true;
     status.textContent = '正在取消…';
+    job?.abort();
   };
-  save.onclick = async () => {
-    if (!applyOrder()) return;
-    pauseReview();
-    if (!window.VideoEncoder || !window.VideoFrame || packedTarget) {
-      say('请用电脑上的 Chrome 或 Edge 直接打开本文件，再导出 MP4。', true);
-      return;
-    }
-    cancelled = false;
-    releaseDownload();
-    lock(true);
-    say('请保持页面打开，导出完成后会自动下载。');
-    try {
-      await yieldToUI();
-      let file;
-      try {
-        file = await renderMovie();
-      } catch (error) {
-        if (cancelled || ren.getContext().isContextLost() || error.name !== 'EncodingError') throw error;
-        say('正在切换到软件编码，请保持页面打开。');
-        file = await renderMovie(true);
-      }
-      if (cancelled) return;
-      const cleanName = order.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
-      download.download = '偏爱的烟火_' + cleanName + '_48秒_' + H + 'p.mp4';
-      download.href = URL.createObjectURL(file);
-      download.hidden = false;
+  function present(blob) {
+    const name = order.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
+    const filename = '偏爱的烟火_' + name + '_48秒_' + H + 'p.mp4';
+    video = new File([blob], filename, {type: 'video/mp4'});
+    download.download = filename;
+    download.href = URL.createObjectURL(video);
+    download.hidden = ui('videoFiles').hidden = false;
+    download.textContent = mobile48 ? '下载 MP4' : '再次下载 MP4';
+    if (mobile48) {
+      // A tap after encoding gives Safari a fresh user gesture for Files or the share sheet.
+      try { share.hidden = !(navigator.share && navigator.canShare?.({files: [video]})); }
+      catch (_) { share.hidden = true; }
+      say(share.hidden ? '视频已生成。点「下载 MP4」保存到文件。' :
+        '视频已生成。点「保存或分享」，可在系统菜单中选择「存储视频」。');
+    } else {
       download.click();
       say('导出完成，可在浏览器下载记录中查看。');
+    }
+  }
+  share.onclick = async () => {
+    const file = video;
+    if (!file || busy) return;
+    try {
+      await navigator.share({files: [file]});
     } catch (error) {
-      if (!cancelled) {
-        console.error(error);
-        say('导出未完成。请用已启用硬件加速的桌面版 Chrome 或 Edge 重新打开文件后再试。', true);
-      }
-    } finally {
-      if (cancelled) say('已取消导出。');
-      lock(false);
-      showName();
+      if (error.name !== 'AbortError' && video === file) say('系统分享未打开，请点「下载 MP4」保存。');
     }
   };
+  function reportError(error, recording) {
+    const reason = {
+      NoAVC: '当前浏览器不支持逐帧编码。',
+      EncoderTimeout: '视频编码超时。',
+      FrameOrder: '视频帧顺序异常。',
+      IncompleteTracks: '音视频帧不完整。',
+      MissingAVC: '编码器没有返回视频格式信息。',
+      CanvasMemory: '画面缓冲区分配失败。',
+      AudioBlocked: '浏览器暂停了配乐，请重新点击导出。',
+      Interrupted: '录制已中断。请保持屏幕常亮，留在当前页面重试。'
+    }[error.message];
+    if (ren.getContext().isContextLost()) return say('画面渲染已中断，请刷新后使用 720p 重试。', true);
+    if (!recording && realtime) {
+      suggestCompat = true;
+      say((reason || '逐帧导出未完成。') + '请点击「兼容导出」，录制时请勿切换页面。', true);
+    } else if (recording && reason) say(reason, true);
+    else {
+      const tip = H > 720 ? '请切换到 720p 重试。' : '请在 Safari 或桌面版 Chrome、Edge 中打开网页重试。';
+      say((reason || '视频导出失败（' + error.name + '）。') + tip, true);
+    }
+  }
+  async function startExport(recording) {
+    if (!applyOrder()) return;
+    if (packedTarget) return say('请使用不带 studio 参数的网页导出。', true);
+    if (!fast && !realtime) {
+      say('这个浏览器不支持 MP4 导出，请用系统 Safari 或桌面版 Chrome、Edge 打开。', true);
+      return;
+    }
+    pauseReview();
+    releaseDownload();
+    job = new AbortController();
+    const {signal} = job;
+    lock(true);
+    const report = n => {
+      progress.value = n;
+      status.textContent = n >= movie48.frames ? '正在合成配乐…' :
+        (recording ? '正在录制 ' : '正在导出 ') + Math.floor(n * 100 / movie48.frames) + '%';
+    };
+    try {
+      let file;
+      if (recording) {
+        say('正在录制画面和配乐。请保持屏幕常亮，48 秒内不要切换页面。');
+        file = await movie48.record(signal, report);
+      } else {
+        say(mobile48 ? '请保持页面打开，完成后可保存视频。' : '请保持页面打开，导出完成后会自动下载。');
+        try {
+          file = await movie48.encode(signal, report);
+        } catch (error) {
+          if (signal.aborted || mobile48 || error.name !== 'EncodingError' || ren.getContext().isContextLost()) throw error;
+          say('正在切换到软件编码，请保持页面打开。');
+          file = await movie48.encode(signal, report, true);
+        }
+      }
+      if (!signal.aborted) present(file);
+    } catch (error) {
+      if (!signal.aborted) {
+        console.warn('MP4 export:', error.name, error.message);
+        reportError(error, recording);
+      }
+    } finally {
+      if (signal.aborted) say('已取消导出。');
+      job = null;
+      lock(false);
+      if (!ren.getContext().isContextLost()) showName();
+      if (mobile48 && !signal.aborted) {
+        (video ? ui('videoFiles') : notice).scrollIntoView({block: 'nearest'});
+      }
+    }
+  }
+  save.onclick = () => startExport(!fast);
+  compat.onclick = () => startExport(true);
   to.value = order.name;
   from.value = order.from;
   count();
   if (ready48) {
-    ui('resolution').textContent = H + 'p · 30 fps';
+    if (H === 2160) quality.add(new Option('2160p', '2160'));
+    quality.value = String(H);
+    if (!fast && realtime) ui('rate').textContent = '· 实时录制';
+    lock(false);
     save.disabled = false;
   } else {
-    say('画面初始化失败，请在电脑上启用浏览器硬件加速后重新打开。', true);
+    say('画面初始化失败，请刷新页面或在支持 WebGL 2 的浏览器中打开。', true);
   }
 })();
 
